@@ -93,3 +93,53 @@ func TestRepositoryListRemoteRefsOptions(t *testing.T) {
 		break
 	}
 }
+
+func TestRepository_RemoteResolvedURL(t *testing.T) {
+	tests := []struct {
+		name       string
+		remote     string
+		remoteURL  string
+		wantURL    string
+		wantErrMsg string
+	}{
+		{
+			name:      "StandardHTTPS",
+			remote:    "origin",
+			remoteURL: "https://github.com/owner/repo.git",
+			wantURL:   "https://github.com/owner/repo.git",
+		},
+		{
+			name:      "StandardSSH",
+			remote:    "origin",
+			remoteURL: "git@github.com:owner/repo.git",
+			wantURL:   "git@github.com:owner/repo.git",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			mockExecer := git.NewMockExecer(mockCtrl)
+			repo, _ := git.NewFakeRepository(t, "", mockExecer)
+			ctx := t.Context()
+
+			// Mock the git remote get-url call.
+			mockExecer.EXPECT().
+				Output(gomock.Any()).
+				DoAndReturn(func(cmd *exec.Cmd) ([]byte, error) {
+					assert.Equal(t, []string{"remote", "get-url", tt.remote}, cmd.Args[1:])
+					return []byte(tt.remoteURL + "\n"), nil
+				})
+
+			got, err := repo.RemoteResolvedURL(ctx, tt.remote)
+			if tt.wantErrMsg != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErrMsg)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantURL, got)
+		})
+	}
+}

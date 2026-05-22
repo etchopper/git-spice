@@ -82,13 +82,23 @@ func resolveRemoteRepositorySilent(
 	}
 
 	f, repoID, ok := forge.MatchRemoteURL(forges, remoteURL)
-	if !ok {
-		return nil, nil, &unsupportedForgeError{
-			Remote:    remote,
-			RemoteURL: remoteURL,
+	if ok {
+		return f, repoID, nil
+	}
+
+	// Try with resolved URL (expands SSH config aliases).
+	resolvedURL, err := gitRepo.RemoteResolvedURL(ctx, remote)
+	if err == nil && resolvedURL != remoteURL {
+		f, repoID, ok = forge.MatchRemoteURL(forges, resolvedURL)
+		if ok {
+			return f, repoID, nil
 		}
 	}
-	return f, repoID, nil
+
+	return nil, nil, &unsupportedForgeError{
+		Remote:    remote,
+		RemoteURL: remoteURL,
+	}
 }
 
 func openForgeRepository(

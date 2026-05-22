@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"os/exec"
 	"strings"
 )
 
@@ -44,6 +45,93 @@ func (r *Repository) RemoteURL(ctx context.Context, remote string) (string, erro
 		return "", fmt.Errorf("remote get-url: %w", err)
 	}
 	return url, nil
+}
+
+// RemoteResolvedURL reports the resolved URL of a known Git remote.
+// This expands SSH config aliases to their actual hostnames.
+// For example, if your SSH config maps "github" to "github.com",
+// a URL like "github:owner/repo.git" will be resolved to
+// "git@github.com:owner/repo.git".
+func (r *Repository) RemoteResolvedURL(ctx context.Context, remote string) (string, error) {
+	remoteURL, err := r.RemoteURL(ctx, remote)
+	if err != nil {
+		return "", err
+	}
+
+	// Try to resolve SSH config aliases for URLs without a protocol
+	// that contain a colon (potential SSH shorthand or alias).
+	if !strings.Contains(remoteURL, "://") && strings.Contains(remoteURL, ":") {
+		resolved, err := resolveSSHConfigURL(ctx, remoteURL)
+		if err == nil {
+			return resolved, nil
+		}
+		// If resolution fails, fall back to original URL.
+	}
+
+	return remoteURL, nil
+}
+
+// resolveSSHConfigURL attempts to resolve SSH config aliases in a URL.
+// It handles URLs like "github:owner/repo.git" where "github" is an SSH config alias.
+func resolveSSHConfigURL(ctx context.Context, rawURL string) (string, error) {
+	// Parse the URL to extract the host part.
+	// Format can be:
+	//   - user@host:path (SCP-style with user)
+	//   - host:path (SSH config alias)
+	var user, host string
+	before, after, hasColon := strings.Cut(rawURL, ":")
+	if !hasColon {
+		return "", fmt.Errorf("no colon in URL")
+	}
+
+	// Check if there's a user@ prefix.
+	if strings.Contains(before, "@") {
+		userPart, hostPart, _ := strings.Cut(before, "@")
+		user = userPart
+		host = hostPart
+	} else {
+		host = before
+	}
+
+	// Use ssh -G to resolve the hostname from SSH config.
+	cmd := exec.CommandContext(ctx, "ssh", "-G", host)
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("ssh -G: %w", err)
+	}
+
+	// Parse the output to find the hostname line.
+	scanner := bufio.NewScanner(bytes.NewReader(output))
+	var resolvedHost string
+	var resolvedUser string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "hostname ") {
+			resolvedHost = strings.TrimSpace(strings.TrimPrefix(line, "hostname"))
+		}
+		if strings.HasPrefix(line, "user ") && user == "" {
+			resolvedUser = strings.TrimSpace(strings.TrimPrefix(line, "user"))
+		}
+	}
+
+	if resolvedHost == "" {
+		return "", fmt.Errorf("no hostname found in ssh -G output")
+	}
+
+	// If the resolved host is the same as the original, no alias was used.
+	if resolvedHost == host {
+		return rawURL, nil
+	}
+
+	// Construct the resolved URL.
+	finalUser := user
+	if finalUser == "" {
+		finalUser = resolvedUser
+	}
+	if finalUser != "" {
+		return fmt.Sprintf("%s@%s:%s", finalUser, resolvedHost, after), nil
+	}
+	return fmt.Sprintf("%s:%s", resolvedHost, after), nil
 }
 
 // RemoteDefaultBranch reports the default branch of a remote.
